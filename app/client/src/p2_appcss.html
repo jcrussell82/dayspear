@@ -238,6 +238,10 @@ button.stat-card:hover{border-color:var(--line-strong)}
 .field input,.field select,.field textarea{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--surface);width:100%}
 .field input:focus,.field select:focus,.field textarea:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(77,128,245,.15)}
 .row-2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.row-2>*{min-width:0}
+/* iPhone Safari gives date/time inputs a fixed minimum width; let them fit their column */
+.field input[type=time],.field input[type=date]{min-width:0;max-width:100%;display:block;-webkit-appearance:none;appearance:none;min-height:44px;text-align:left}
+.field input[type=time]::-webkit-date-and-time-value,.field input[type=date]::-webkit-date-and-time-value{text-align:left}
 .alert{border-radius:12px;padding:10px 12px;font-size:13px;display:flex;gap:10px;align-items:flex-start}
 .alert.amber{background:var(--t-amber);color:var(--amber-ink);border:1px solid var(--b-amber)}
 .alert.red{background:var(--red-bg);color:var(--red-ink);border:1px solid var(--b-red)}
