@@ -363,11 +363,22 @@ async function realSignupVerify(){
     suGo('business'); }
   catch(e){ suFail(esc(e.message)); }
 }
+/* Anonymous GA IDs from the first-party cookies the public site's Google tag set (if it ran and wasn't blocked).
+   Sent with the sign-up so the server can count one GA4 `sign_up` — no email, name or business details. */
+function gaIds(){
+  try{
+    const ck=n=>{ const m=document.cookie.match(new RegExp('(?:^|; )'+n+'=([^;]*)')); return m?decodeURIComponent(m[1]):''; };
+    const ga=ck('_ga').split('.'); if(ga.length<4) return null;
+    const client_id=ga.slice(-2).join('.'); if(!/^\d+\.\d+$/.test(client_id)) return null;
+    const gs=ck('_ga_'+GA_STREAM); const sid=(gs.match(/^GS2\.\d+\.s(\d+)/)||gs.match(/^GS1\.\d+\.(\d+)\./)||[])[1];
+    return sid?{client_id,session_id:sid}:{client_id};
+  }catch(e){ return null; }
+}
 async function realCreateWorkspace(){
   const d=SU.d, f=$('#suTeam');
   try{ busy(f,true);
     const r=await API('POST','/signup/complete',{name:d.name, phone:d.phone, business:{name:d.biz.trim(),type:BIZ_TYPES[d.type][0]}, locations:d.locs.filter(L=>L.name.trim()), roles:d.roles,
-      invites:d.invites.filter(v=>v.name.trim()&&v.contact.trim()), templates:d.templates});
+      invites:d.invites.filter(v=>v.name.trim()&&v.contact.trim()), templates:d.templates, ga:gaIds()||undefined});
     SESSION={businessId:r.businessId}; await loadSession(); LOADED=false; UI.real=false; await loadWorkspace(); UI.set='business'; UI.taskTab='todos';
     suGo('done'); if(r.shareLinks&&r.shareLinks.length) setTimeout(()=>showShareLinks(r.shareLinks),400);
   }catch(e){ suFail(esc(e.data&&e.data.code==='exists'?e.message+' <a href="#login">Sign in</a>':e.message)); }
@@ -589,7 +600,7 @@ document.addEventListener('input',e=>{ if(!e.target.matches('[data-adm-search]')
    Tag Manager can run any script set up in its container. So it never loads inside the app,
    on sign-in/sign-up/invite screens, on the admin page, or for anyone with a saved sign-in:
    from a page with Tag Manager, going to one of those screens reloads the page without it. */
-const GTM_ID='GTM-KXD74BK2';
+const GTM_ID='GTM-KXD74BK2'; const GA_STREAM='4Z53TPDCD4'; // GA4 G-4Z53TPDCD4 (cookie _ga_4Z53TPDCD4)
 const privateHash=h=>/^#(app|login|signup|invite|admin)\b/.test(h);
 let GTM_ON=false;
 function startAnalytics(){
