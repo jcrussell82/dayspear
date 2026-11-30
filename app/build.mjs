@@ -43,7 +43,9 @@ if (SB_KEY.startsWith('sb_secret_') || (SB_KEY.startsWith('eyJ') && /service_rol
 if (SB_URL && !/^https?:\/\/[\w.:-]+$/.test(SB_URL)) { console.error('SUPABASE_URL should look like https://<project-ref>.supabase.co'); process.exit(1); }
 // No inline scripts or third-party code: only this site and your Supabase project.
 // Google Tag Manager / Analytics are allowed here but only loaded on public marketing pages (see p5q_real).
-const GA = 'https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com';
+// Google Analytics 4 now sends hits to analytics.google.com, www.google.com and stats.g.doubleclick.net too
+// (Google's CSP guide for GA4: *.google-analytics.com, *.analytics.google.com, *.googletagmanager.com, *.g.doubleclick.net, *.google.com).
+const GA = 'https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://*.googletagmanager.com https://*.g.doubleclick.net https://www.google.com';
 const csp = ["default-src 'self'", "script-src 'self' https://www.googletagmanager.com", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
   `img-src 'self' data: blob: ${GA}`, `connect-src 'self'${SB_URL ? ' ' + SB_URL : ''} ${GA}`, "base-uri 'self'", "form-action 'self'"].join('; ');
 const page = html.slice(0, styleStart).replace('<meta charset="utf-8">', `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${csp}">`)
