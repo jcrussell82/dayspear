@@ -7,6 +7,7 @@
 // sends, and a fake Stripe API, so tests can read codes and check Stripe requests.
 //   GET /_mail          → captured emails (newest first)
 //   GET /_stripe        → captured Stripe requests
+//   POST /mp/collect    → fake GA4 Measurement Protocol;  GET /_ga → captured hits
 //   GET /_tpl/<name>    → email templates from supabase/templates
 import http from 'node:http';
 import net from 'node:net';
@@ -19,7 +20,7 @@ const PORT = Number(process.env.GATEWAY_PORT || 54321);
 const UP = { auth: Number(process.env.AUTH_PORT || 9999), rest: Number(process.env.REST_PORT || 54330), fn: Number(process.env.FN_PORT || 54340) };
 const SMTP_PORT = Number(process.env.SMTP_PORT || 2525);
 const STRIPE_PORT = Number(process.env.STRIPE_PORT || 54350);
-const mail = [], stripeCalls = [], customers = new Set();
+const mail = [], stripeCalls = [], customers = new Set(), gaHits = [];
 
 function proxy(req, res, port, newPath) {
   const p = http.request({ host: '127.0.0.1', port, path: newPath, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${port}`, 'x-forwarded-for': req.socket.remoteAddress } }, r => {
@@ -32,6 +33,8 @@ function proxy(req, res, port, newPath) {
 http.createServer((req, res) => {
   const u = req.url;
   if (u === '/_mail') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify(mail)); }
+  if (u === '/_ga') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify(gaHits)); }
+  if (u.startsWith('/mp/collect')) { let b = ''; req.on('data', c => { b += c; }); req.on('end', () => { const q = new URL(u, 'http://x').searchParams; gaHits.unshift({ measurement_id: q.get('measurement_id'), api_secret: q.get('api_secret'), body: JSON.parse(b || '{}'), at: Date.now() }); res.writeHead(204); res.end(); }); return; }
   if (u === '/_stripe') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify(stripeCalls)); }
   if (u.startsWith('/_tpl/')) { const f = path.join(ROOT, 'supabase', 'templates', path.basename(u)); res.setHeader('Content-Type', 'text/html'); return res.end(fs.existsSync(f) ? fs.readFileSync(f) : ''); }
   if (u.startsWith('/auth/v1/') || u.startsWith('/rest/v1/')) { // hosted Supabase answers browsers from any site on these
