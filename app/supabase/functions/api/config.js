@@ -17,6 +17,14 @@ export const config = {
   // DaySpear operators who can open the #admin dashboard (comma-separated sign-in emails).
   adminEmails: env('ADMIN_EMAILS').toLowerCase().split(',').map(s => s.trim()).filter(Boolean),
   email: { resendKey: env('RESEND_API_KEY'), from: env('EMAIL_FROM', 'DaySpear <no-reply@example.com>'), contact: env('CONTACT_EMAIL') },
+  // Google Analytics 4 (Measurement Protocol): counts one `sign_up` per new account in the
+  // DaySpear GA4 property. Both blank → nothing is sent. The API secret is created in
+  // GA Admin › Data streams › (DaySpear web stream) › Measurement Protocol API secrets.
+  ga4: {
+    measurementId: env('GA4_MEASUREMENT_ID'),
+    apiSecret: env('GA4_API_SECRET'),
+    base: env('GA4_MP_BASE', 'https://www.google-analytics.com').replace(/\/$/, ''), // only changed in automated tests
+  },
   stripe: {
     secretKey: env('STRIPE_SECRET_KEY'),
     webhookSecret: env('STRIPE_WEBHOOK_SECRET'),

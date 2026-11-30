@@ -10,6 +10,7 @@ import { sendEmail } from './mail.js';
 import { PLANS, PRICING } from './plans.js';
 import { actorFor, viewFor, applyOps, planState, graceChange, resetChecklists, defaultSettings, blankPerson, isMgr, isOwner } from './workspace.js';
 import { createCheckout, createPortal, verifyWebhook, handleWebhook } from './billing.js';
+import { sendSignUp } from './analytics.js';
 
 const INVITE_DAYS = 7;
 const now = () => new Date().toISOString();
@@ -148,6 +149,8 @@ route('POST', '/signup/complete', async ({ req }) => {
   await db.rpc('create_business', { p_id: ids.biz, p_name: bizName, p_doc: doc, p_user: user.id, p_person: ids.owner });
   const biz = await business(ids.biz); const shareLinks = [];
   for (const pid of order) { const l = await sendInvite(biz, doc, pid, ids.owner); if (l) shareLinks.push(l); }
+  // The account now exists (and the 409 above means this line runs once per account): count it in GA4.
+  await sendSignUp(b.ga);
   return { ok: true, businessId: ids.biz, shareLinks };
 });
 
