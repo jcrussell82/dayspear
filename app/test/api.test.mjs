@@ -17,6 +17,7 @@ const ANON = process.env.SUPABASE_ANON_KEY || local.anon;
 const SERVICE = local.service;
 const MAIL = process.env.MAIL_URL || (URL_ + '/_mail');
 const STRIPE_LOG = process.env.STRIPE_LOG_URL || (URL_ + '/_stripe');
+const GA_LOG = process.env.GA_LOG_URL || (URL_ + '/_ga');
 const WHSEC = process.env.STRIPE_WEBHOOK_SECRET || 'whsec_test_local';
 const skip = !URL_ || !ANON ? 'no Supabase stack running (test/stack/stack.sh start)' : false;
 const run = Math.random().toString(36).slice(2, 7); // unique emails per run
@@ -397,4 +398,31 @@ test('deleting an account: an owner on the Free plan deletes the whole business'
   assert.equal((await e3.api('GET', '/workspace')).status, 403, 'the team loses access');
   const rows = await (await fetch(`${URL_}/rest/v1/businesses?id=eq.${bizId}&select=id`, { headers: { apikey: SERVICE, Authorization: 'Bearer ' + SERVICE } })).json();
   assert.deepEqual(rows, [], 'the business and its data are gone');
+});
+
+test('GA4: one anonymous sign_up per new account — none without GA cookies, on a repeat or failed sign-up, or on sign-in', { skip }, async () => {
+  const hits = async cid => (await (await fetch(GA_LOG)).json()).filter(h => h.body.client_id === cid);
+  const cid = `${Math.floor(Math.random() * 1e9)}.1764000000`, email = em('gaowner');
+  const p = person(); await p.signIn(email, true, { name: 'Gail Owner' });
+  const form = { name: 'Gail Owner', business: { name: 'GA Bakery', type: 'Bakery' }, locations: [{ name: 'Main' }], roles: ['Baker'] };
+  // a sign-up that fails validation sends nothing
+  const bad = await p.api('POST', '/signup/complete', { ...form, roles: [], ga: { client_id: cid, session_id: '1764000001' } });
+  assert.equal(bad.status, 400); assert.equal((await hits(cid)).length, 0, 'no event for a failed sign-up');
+  // the successful sign-up sends exactly one sign_up with no personal data
+  const ok = await p.api('POST', '/signup/complete', { ...form, ga: { client_id: cid, session_id: '1764000001' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok));
+  const h = await hits(cid); assert.equal(h.length, 1);
+  assert.equal(h[0].measurement_id, 'G-TEST123'); assert.equal(h[0].api_secret, 'test_secret');
+  assert.deepEqual(h[0].body, { client_id: cid, events: [{ name: 'sign_up', params: { method: 'email', engagement_time_msec: 1, session_id: '1764000001' } }] });
+  const raw = JSON.stringify(h[0]); for (const pii of [email, 'Gail', 'GA Bakery', 'Main', 'Baker']) assert.ok(!raw.includes(pii), 'no personal data: ' + pii);
+  // a second attempt (409) and signing in again send nothing more
+  assert.equal((await p.api('POST', '/signup/complete', { ...form, ga: { client_id: cid } })).status, 409);
+  const again = person(); await again.signIn(email, false); assert.equal((await again.api('GET', '/session')).status, 200);
+  assert.equal((await hits(cid)).length, 1, 'still one event');
+  // no GA cookie (blocked or declined) or a malformed ID → no event, sign-up still works
+  const before = (await (await fetch(GA_LOG)).json()).length;
+  await signup(person(), em('nocookie'), 'No Cookie Co');
+  const q = person(); await q.signIn(em('badcid'), true);
+  assert.equal((await q.api('POST', '/signup/complete', { ...form, ga: { client_id: 'me@x.com', session_id: '1' } })).status, 200);
+  assert.equal((await (await fetch(GA_LOG)).json()).length, before, 'no event without a valid GA ID');
 });
