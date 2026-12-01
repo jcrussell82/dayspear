@@ -83,7 +83,8 @@ On the real site, the homepage "preview" buttons open the demo.
 | `ALLOW_LIVE_PAYMENTS` | `false`. Leave it until you've decided to take real payments. |
 | `PLANS_JSON` | *(optional)* Change the prices and limits the app displays without editing code. |
 | `ADMIN_EMAILS` | Your sign-in email(s), comma-separated. Those accounts can open **dayspear.com/#admin**: businesses, plans, estimated revenue and activity across DaySpear. |
-| `GA4_MEASUREMENT_ID` / `GA4_API_SECRET` | Optional. `G-4Z53TPDCD4` and a Measurement Protocol API secret (GA Admin › Data streams › DaySpear web stream › Measurement Protocol API secrets). With both set, each new account sends one anonymous `sign_up` event to GA4 — no email, name or business details. Leave blank to send nothing. |
+| `GA4_MEASUREMENT_ID` / `GA4_API_SECRET` | Optional. `G-4Z53TPDCD4` and a Measurement Protocol API secret (GA Admin › Data streams › DaySpear web stream › Measurement Protocol API secrets). With both set, each new account sends one anonymous `sign_up` event to GA4, and each paid Stripe invoice / refund sends `purchase` / `refund` (plan, amount, invoice ID) — no email, name or business details. Leave blank to send nothing. |
+| `ADMIN_NOTIFY` | Optional. The `ADMIN_EMAILS` addresses get an email for each new sign-up, new paid plan, plan change, cancellation, resumed plan and ended plan (needs `RESEND_API_KEY`). Set `off` to stop them. |
 | `GA4_DEBUG` | Optional, for troubleshooting. `true` also asks Google to validate each `sign_up` and writes the result to Edge Functions › api › Logs (search `[ga4]`). Remove it when done. |
 | `PRICING_PROVISIONAL` | *(optional)* `true` shows "Early-access pricing" on the site. Leave unset now that prices are final. |
 | `STRIPE_REQUIRE_TERMS` | `true` once your Terms of Service page is live and its URL is set in Stripe. Checkout then asks people to agree before paying. |
@@ -131,7 +132,7 @@ Do the whole thing in a **sandbox / test mode** first, then repeat it in **live 
    - Customer portal: **Write**
    - Subscriptions: **Read**
    Put it in `STRIPE_SECRET_KEY` (`rk_test_…` / `rk_live_…`). A full secret key works too, but a restricted one limits the damage if it ever leaks.
-3. **Developers → Webhooks** → add an endpoint at `https://<ref>.supabase.co/functions/v1/api/stripe/webhook` with the events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted` and `invoice.payment_failed`. Copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
+3. **Developers → Webhooks** → add an endpoint at `https://<ref>.supabase.co/functions/v1/api/stripe/webhook` with the events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`, `invoice.paid` and `charge.refunded` (the last two report revenue and refunds to GA4). Copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
 4. **Settings → Billing → Customer portal** → turn it on. Allow: update payment method, view invoices, cancel (at end of period), and **switch plans** between the Team and Business products.
 5. **Test it:** owner → Settings › Plan → Choose Team → pay with `4242 4242 4242 4242`. The plan switches within seconds. Then use Manage billing to switch to Business, and to cancel.
 6. **Going live** (only when you're ready to charge real cards):
