@@ -415,6 +415,8 @@ test('GA4: one anonymous sign_up per new account — none without GA cookies, on
   assert.equal(h[0].measurement_id, 'G-TEST123'); assert.equal(h[0].api_secret, 'test_secret');
   assert.deepEqual(h[0].body, { client_id: cid, events: [{ name: 'sign_up', params: { method: 'email', engagement_time_msec: 1, session_id: '1764000001' } }] });
   const raw = JSON.stringify(h[0]); for (const pii of [email, 'Gail', 'GA Bakery', 'Main', 'Baker']) assert.ok(!raw.includes(pii), 'no personal data: ' + pii);
+  const row = (await (await fetch(`${URL_}/rest/v1/businesses?id=eq.${ok.businessId}&select=ga_client_id,ga_session_id`, { headers: { apikey: SERVICE, Authorization: 'Bearer ' + SERVICE } })).json())[0];
+  assert.deepEqual(row, { ga_client_id: cid, ga_session_id: '1764000001' }, 'anonymous GA IDs kept for later payment events');
   // a second attempt (409) and signing in again send nothing more
   assert.equal((await p.api('POST', '/signup/complete', { ...form, ga: { client_id: cid } })).status, 409);
   const again = person(); await again.signIn(email, false); assert.equal((await again.api('GET', '/session')).status, 200);
@@ -425,4 +427,68 @@ test('GA4: one anonymous sign_up per new account — none without GA cookies, on
   const q = person(); await q.signIn(em('badcid'), true);
   assert.equal((await q.api('POST', '/signup/complete', { ...form, ga: { client_id: 'me@x.com', session_id: '1' } })).status, 200);
   assert.equal((await (await fetch(GA_LOG)).json()).length, before, 'no event without a valid GA ID');
+});
+
+// The function's log (local stand-in only) — notification emails are checked through their "[notify]" lines.
+const FN_LOG = '/tmp/dayspear-stack/fn.log';
+const logMark = () => fs.existsSync(FN_LOG) ? fs.statSync(FN_LOG).size : 0;
+const logSince = async m => { await new Promise(r => setTimeout(r, 150)); if (!fs.existsSync(FN_LOG)) return null; const b = fs.readFileSync(FN_LOG); return b.subarray(m).toString('utf8'); };
+const count = (t, re) => (t.match(new RegExp(re, 'g')) || []).length;
+
+test('GA4 revenue: purchase per paid invoice, refunds by amount, admin emails for upgrade / plan change / cancel / resume / end', { skip }, async () => {
+  const sign = raw => { const t = Math.floor(Date.now() / 1000); return { t, s: crypto.createHmac('sha256', WHSEC).update(`${t}.${raw}`).digest('hex') }; };
+  let n = 0; const hook = async (type, object, extra = {}) => { const raw = JSON.stringify({ id: `evt_rev${++n}_${run}`, type, data: { object, ...extra } }); const { t, s } = sign(raw); const r = await fetch(URL_ + '/functions/v1/api/stripe/webhook', { method: 'POST', headers: { 'Stripe-Signature': `t=${t},v1=${s}` }, body: raw }); assert.equal(r.status, 200, type); };
+  const gaFor = async cid => (await (await fetch(GA_LOG)).json()).filter(h => h.body.client_id === cid).map(h => h.body.events[0]);
+  const svc = { apikey: SERVICE, Authorization: 'Bearer ' + SERVICE, 'Content-Type': 'application/json' };
+  const cid = `${Math.floor(Math.random() * 1e9)}.1764100000`, sid = '1764100001';
+  const p = person(); await p.signIn(em('rev'), true);
+  const r = await p.api('POST', '/signup/complete', { name: 'Rhea Rev', business: { name: 'Revenue Deli', type: 'Deli' }, locations: [{ name: 'Main' }], roles: ['Cook'], ga: { client_id: cid, session_id: sid } });
+  assert.equal(r.status, 200);
+  const bizId = r.businessId, subId = 'sub_rev_' + run, cus = 'cus_rev_' + run;
+  await fetch(`${URL_}/rest/v1/businesses?id=eq.${bizId}`, { method: 'PATCH', headers: svc, body: JSON.stringify({ stripe_customer_id: cus }) });
+  const sub = (price, more = {}) => ({ id: subId, customer: cus, status: 'active', metadata: { business_id: bizId }, items: { data: [{ current_period_end: 1900000000, price: { id: price } }] }, ...more });
+
+  let m = logMark();
+  await hook('customer.subscription.created', sub('price_team_test'));
+  await hook('customer.subscription.updated', sub('price_team_test'));
+  let log = await logSince(m);
+  if (log !== null) assert.equal(count(log, '\\[notify\\] upgrade '), 1, 'one upgrade email, not one per Stripe event');
+
+  // purchase: the first payment and a renewal; nothing for a $0 invoice
+  await hook('invoice.paid', { id: 'in_first_' + run, customer: cus, amount_paid: 800, currency: 'usd', billing_reason: 'subscription_create', parent: { subscription_details: { subscription: subId } }, lines: { data: [{ amount: 800, pricing: { price_details: { price: 'price_team_test' } } }] } });
+  await hook('invoice.paid', { id: 'in_renew_' + run, customer: cus, amount_paid: 800, currency: 'usd', billing_reason: 'subscription_cycle', subscription: subId, lines: { data: [{ amount: 800, price: { id: 'price_team_test' } }] } });
+  await hook('invoice.paid', { id: 'in_zero_' + run, customer: cus, amount_paid: 0, currency: 'usd', subscription: subId, lines: { data: [] } });
+  let ev = await gaFor(cid);
+  const buys = ev.filter(e => e.name === 'purchase');
+  assert.equal(buys.length, 2);
+  const first = buys.find(e => e.params.transaction_id === 'in_first_' + run);
+  assert.deepEqual(first.params, { transaction_id: 'in_first_' + run, value: 8, currency: 'USD', billing_reason: 'subscription_create', items: [{ item_id: 'team', item_name: 'DaySpear Team', price: 8, quantity: 1 }], engagement_time_msec: 1, session_id: sid });
+  assert.ok(!JSON.stringify(ev).match(/Revenue Deli|Rhea|@/), 'no personal or business details');
+
+  // refunds: the amount of each refund, matched to its invoice
+  await hook('charge.refunded', { id: 'ch_rev_' + run, customer: cus, invoice: 'in_first_' + run, amount: 800, amount_refunded: 300, currency: 'usd' }, { previous_attributes: { amount_refunded: 0 } });
+  await hook('charge.refunded', { id: 'ch_rev_' + run, customer: cus, invoice: 'in_first_' + run, amount: 800, amount_refunded: 800, currency: 'usd' }, { previous_attributes: { amount_refunded: 300 } });
+  ev = await gaFor(cid);
+  assert.deepEqual(ev.filter(e => e.name === 'refund').map(e => [e.params.transaction_id, e.params.value, e.params.currency]), [['in_first_' + run, 5, 'USD'], ['in_first_' + run, 3, 'USD']]);
+
+  // plan change, cancel, resume, end → one email each
+  m = logMark();
+  await hook('customer.subscription.updated', sub('price_biz_test'));
+  await hook('customer.subscription.updated', sub('price_biz_test', { cancel_at_period_end: true }));
+  await hook('customer.subscription.updated', sub('price_biz_test', { cancel_at_period_end: true }));
+  await hook('customer.subscription.updated', sub('price_biz_test'));
+  await hook('customer.subscription.deleted', sub('price_biz_test', { status: 'canceled' }));
+  await hook('customer.subscription.updated', sub('price_biz_test', { status: 'canceled' }));
+  log = await logSince(m);
+  if (log !== null) for (const k of ['plan-change', 'cancel', 'resume', 'ended']) assert.equal(count(log, `\\[notify\\] ${k} `), 1, k);
+  assert.equal((await p.api('GET', '/workspace')).doc.billing.plan, 'Free');
+
+  // a business with no GA ID: payments still work, nothing is sent to GA4
+  const q = person(); await q.signIn(em('revnoga'), true);
+  const r2 = await q.api('POST', '/signup/complete', { name: 'No Ga', business: { name: 'Quiet Shop' }, locations: [{ name: 'A' }], roles: ['R'] });
+  const before = (await (await fetch(GA_LOG)).json()).length;
+  await hook('customer.subscription.created', { id: 'sub_q_' + run, customer: 'cus_q_' + run, status: 'active', metadata: { business_id: r2.businessId }, items: { data: [{ price: { id: 'price_team_test' } }] } });
+  await hook('invoice.paid', { id: 'in_q_' + run, customer: 'cus_q_' + run, amount_paid: 800, currency: 'usd', subscription: 'sub_q_' + run, lines: { data: [] } });
+  assert.equal((await (await fetch(GA_LOG)).json()).length, before);
+  assert.equal((await q.api('GET', '/workspace')).doc.billing.plan, 'Team');
 });
