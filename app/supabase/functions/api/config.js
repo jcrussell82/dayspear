@@ -23,6 +23,7 @@ export const config = {
   ga4: {
     measurementId: env('GA4_MEASUREMENT_ID'),
     apiSecret: env('GA4_API_SECRET'),
+    debug: env('GA4_DEBUG') === 'true', // also log Google's validation result for each sign-up
     base: env('GA4_MP_BASE', 'https://www.google-analytics.com').replace(/\/$/, ''), // only changed in automated tests
   },
   stripe: {
