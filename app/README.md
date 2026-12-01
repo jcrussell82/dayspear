@@ -84,6 +84,7 @@ On the real site, the homepage "preview" buttons open the demo.
 | `PLANS_JSON` | *(optional)* Change the prices and limits the app displays without editing code. |
 | `ADMIN_EMAILS` | Your sign-in email(s), comma-separated. Those accounts can open **dayspear.com/#admin**: businesses, plans, estimated revenue and activity across DaySpear. |
 | `GA4_MEASUREMENT_ID` / `GA4_API_SECRET` | Optional. `G-4Z53TPDCD4` and a Measurement Protocol API secret (GA Admin › Data streams › DaySpear web stream › Measurement Protocol API secrets). With both set, each new account sends one anonymous `sign_up` event to GA4 — no email, name or business details. Leave blank to send nothing. |
+| `GA4_DEBUG` | Optional, for troubleshooting. `true` also asks Google to validate each `sign_up` and writes the result to Edge Functions › api › Logs (search `[ga4]`). Remove it when done. |
 | `PRICING_PROVISIONAL` | *(optional)* `true` shows "Early-access pricing" on the site. Leave unset now that prices are final. |
 | `STRIPE_REQUIRE_TERMS` | `true` once your Terms of Service page is live and its URL is set in Stripe. Checkout then asks people to agree before paying. |
 
