@@ -6,7 +6,9 @@
 import { config, stripeEnabled } from './config.js';
 import { db } from './db.js';
 import { HttpError } from './errors.js';
-import { PLANS, planById } from './plans.js';
+import { PLANS, planById, PRICING } from './plans.js';
+import { sendPurchase, sendRefund } from './analytics.js';
+import { notifyAdmins } from './notify.js';
 
 async function stripe(method, path, params) {
   if (!stripeEnabled()) throw new HttpError(501, 'Payments aren’t set up yet. Add your Stripe test keys to the Supabase function secrets.', { code: 'stripe_not_configured' });
@@ -113,6 +115,12 @@ export async function handleWebhook(event) {
     case 'customer.subscription.deleted':
       await applySubscription(o);
       break;
+    case 'invoice.paid': // first payment and every renewal → GA4 purchase
+      await onInvoicePaid(o);
+      break;
+    case 'charge.refunded': // → GA4 refund
+      await onChargeRefunded(o, event.data?.previous_attributes);
+      break;
     case 'invoice.payment_failed':
     { // the subscription id moved under `parent` in newer Stripe API versions
       const subId = o.subscription || o.parent?.subscription_details?.subscription;
@@ -124,18 +132,89 @@ export async function handleWebhook(event) {
   return 'ok';
 }
 
+const idOf = x => (x && typeof x === 'object' ? x.id : x) || null;
+async function findBusiness({ subId, bizId, customer }) {
+  let biz = subId ? await db.one('businesses', `stripe_subscription_id=${db.eq(subId)}`) : null;
+  if (!biz && bizId) biz = await db.one('businesses', `id=${db.eq(bizId)}`);
+  if (!biz && customer) biz = await db.one('businesses', `stripe_customer_id=${db.eq(customer)}`);
+  return biz;
+}
+// Records a one-off key (in stripe_events) and says whether this is the first time — stops
+// duplicate notification emails when two Stripe events report the same change at once.
+async function firstTime(key) {
+  try { const r = await db.insert('stripe_events', { id: key, type: 'notify' }, 'resolution=ignore-duplicates,return=representation'); return !!(r && r.length); }
+  catch { return true; }
+}
+const usd = n => `${PRICING.currency}${n}${PRICING.period}`;
+const day = iso => new Date(iso).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+async function ownerEmail(bizId) {
+  try { const w = await db.one('workspaces', `business_id=${db.eq(bizId)}&select=doc`); return Object.values(w?.doc?.people || {}).find(p => p.access === 'owner')?.email || ''; }
+  catch { return ''; }
+}
+
 async function applySubscription(sub) {
-  let biz = await db.one('businesses', `stripe_subscription_id=${db.eq(sub.id)}`);
-  if (!biz && sub.metadata?.business_id) biz = await db.one('businesses', `id=${db.eq(sub.metadata.business_id)}`);
-  if (!biz && sub.customer) biz = await db.one('businesses', `stripe_customer_id=${db.eq(sub.customer)}`);
+  const biz = await findBusiness({ subId: sub.id, bizId: sub.metadata?.business_id, customer: idOf(sub.customer) });
   if (!biz) return;
   const plan = planForPrice(sub.items?.data?.[0]?.price?.id);
   const ended = ['canceled', 'incomplete_expired', 'unpaid'].includes(sub.status);
-  await db.update('businesses', `id=${db.eq(biz.id)}`, {
+  const next = {
     stripe_subscription_id: sub.id, subscription_status: sub.status, plan_id: ended || !plan ? 'free' : plan.id,
     // newer Stripe API versions keep the period end on the subscription item instead
     // when the owner has cancelled: the date the plan ends (null if it renews)
     cancel_at: ended ? null : (() => { const t = sub.cancel_at || (sub.cancel_at_period_end ? (sub.current_period_end || sub.items?.data?.[0]?.current_period_end) : null); return t ? new Date(t * 1000).toISOString() : null; })(),
     current_period_end: (() => { const t = sub.current_period_end || sub.items?.data?.[0]?.current_period_end; return t ? new Date(t * 1000).toISOString() : null; })(),
-  });
+  };
+  await db.update('businesses', `id=${db.eq(biz.id)}`, next);
+  await notifyPlanChange(biz, next, sub);
+}
+
+// Operator emails: a business started paying, changed plan, cancelled, resumed, or its plan ended.
+async function notifyPlanChange(before, after, sub) {
+  const was = planById(before.plan_id), now = planById(after.plan_id);
+  const paidBefore = before.plan_id !== 'free', paidNow = after.plan_id !== 'free';
+  const who = async () => { const e = await ownerEmail(before.id); return e ? `Owner: ${e}` : ''; };
+  if (!paidBefore && paidNow) {
+    if (await firstTime(`notify:upgrade:${sub.id}`))
+      await notifyAdmins('upgrade', `New paid plan: ${before.name} → ${now.name}`, [`${before.name} upgraded to ${now.name} (${usd(now.price)}).`, '', await who(), `Subscription status: ${after.subscription_status}`]);
+  } else if (paidBefore && !paidNow) {
+    if (await firstTime(`notify:ended:${sub.id}`))
+      await notifyAdmins('ended', `Plan ended: ${before.name}`, [`${before.name}’s ${was.name} plan has ended. They’re back on Free.`, '', await who(), `Stripe status: ${after.subscription_status}`]);
+  } else if (paidBefore && paidNow && was.id !== now.id) {
+    await notifyAdmins('plan-change', `Plan change: ${before.name} → ${now.name}`, [`${before.name} switched from ${was.name} (${usd(was.price)}) to ${now.name} (${usd(now.price)}).`, '', await who()]);
+  }
+  if (paidNow && !before.cancel_at && after.cancel_at)
+    await notifyAdmins('cancel', `Cancellation: ${before.name}`, [`${before.name} cancelled their ${now.name} plan (${usd(now.price)}).`, `It stays active until ${day(after.cancel_at)}.`, '', await who()]);
+  else if (paidNow && before.cancel_at && !after.cancel_at)
+    await notifyAdmins('resume', `Resumed: ${before.name}`, [`${before.name} resumed their ${now.name} plan — it will renew as normal.`, '', await who()]);
+}
+
+// --- GA4 revenue events
+function invoicePlan(inv, biz) {
+  const lines = inv.lines?.data || [];
+  for (const l of [...lines].reverse()) {
+    const p = planForPrice(l.price?.id || l.pricing?.price_details?.price || l.plan?.id);
+    if (p && Number(l.amount) > 0) return p;
+  }
+  for (const l of lines) { const p = planForPrice(l.price?.id || l.pricing?.price_details?.price || l.plan?.id); if (p) return p; }
+  return biz.plan_id !== 'free' ? planById(biz.plan_id) : null;
+}
+async function onInvoicePaid(inv) {
+  const cents = Number(inv.amount_paid) || 0;
+  if (cents <= 0) { console.log('[ga4] purchase skipped: nothing was charged on this invoice'); return; }
+  const subId = idOf(inv.subscription) || idOf(inv.parent?.subscription_details?.subscription);
+  const biz = await findBusiness({ subId, bizId: inv.subscription_details?.metadata?.business_id || inv.parent?.subscription_details?.metadata?.business_id, customer: idOf(inv.customer) });
+  if (!biz) { console.log('[ga4] purchase skipped: no DaySpear business for this invoice'); return; }
+  await sendPurchase(biz, { invoiceId: inv.id, cents, currency: inv.currency, plan: invoicePlan(inv, biz), reason: inv.billing_reason });
+}
+async function onChargeRefunded(ch, prev) {
+  // charge.refunded carries the running total; previous_attributes says what it was before this refund
+  const cents = (Number(ch.amount_refunded) || 0) - (Number(prev?.amount_refunded) || 0);
+  if (cents <= 0) return;
+  let invoiceId = idOf(ch.invoice);
+  // Newer Stripe API versions dropped charge.invoice; the API version this code requests still has it.
+  if (!invoiceId && ch.id && stripeEnabled()) { try { invoiceId = idOf((await stripe('GET', `/charges/${ch.id}`)).invoice); } catch { /* logged by stripe() */ } }
+  if (!invoiceId) { console.log('[ga4] refund skipped: this charge isn’t from a DaySpear invoice'); return; }
+  const biz = await findBusiness({ customer: idOf(ch.customer) });
+  if (!biz) { console.log('[ga4] refund skipped: no DaySpear business for this charge'); return; }
+  await sendRefund(biz, { invoiceId, cents, currency: ch.currency });
 }

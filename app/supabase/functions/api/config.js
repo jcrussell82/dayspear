@@ -16,6 +16,8 @@ export const config = {
   sms: env('SMS_ENABLED') === 'true',
   // DaySpear operators who can open the #admin dashboard (comma-separated sign-in emails).
   adminEmails: env('ADMIN_EMAILS').toLowerCase().split(',').map(s => s.trim()).filter(Boolean),
+  // Email those addresses about new sign-ups, paid plans and cancellations. ADMIN_NOTIFY=off stops them.
+  adminNotify: env('ADMIN_NOTIFY').toLowerCase() !== 'off',
   email: { resendKey: env('RESEND_API_KEY'), from: env('EMAIL_FROM', 'DaySpear <no-reply@example.com>'), contact: env('CONTACT_EMAIL') },
   // Google Analytics 4 (Measurement Protocol): counts one `sign_up` per new account in the
   // DaySpear GA4 property. Both blank → nothing is sent. The API secret is created in
